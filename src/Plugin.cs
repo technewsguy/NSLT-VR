@@ -20,7 +20,7 @@ namespace NSLTVR
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "nsltvr.mod";
-        public const string Version = "1.1.1";
+        public const string Version = "1.2.0";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;

@@ -4,7 +4,7 @@ Play **New Super Lucky's Tale** (Steam, Windows) in a SteamVR headset, in the st
 you look down on a living diorama in true 3D while Lucky runs around in front of you.
 
 - True stereoscopic 3D, head-tracked, at the headset's full frame rate
-- Menus, HUD, dialogue and loading tips on a floating screen in front of you
+- Menus, HUD, dialogue, loading tips and the story videos on a floating screen in front of you
 - Motion-controller support (Index, Touch, Vive wands), or a normal gamepad
 - Faint "ghost" controllers in VR, with button labels on the title screen and in the pause menu, like the original game
 - One-click installer. Afterwards you play from Steam's normal **New Super Lucky's Tale** entry, which also shows
@@ -48,7 +48,13 @@ It puts back everything it changed.
    ```
    Without it, Proton doesn't load the mod and the game starts flat.
 
-VR needs SteamVR for Linux. The listing under SteamVR's **VR** library tab is Windows only.
+VR needs SteamVR for Linux. The listing under SteamVR's **VR** library tab is Windows only. Because of that, if
+Steam opens the game in its desktop theatre (a big flat screen in the headset), turn off
+**Use Desktop Game Theatre while SteamVR is active** in the game's **Properties > General**.
+
+Tested on SteamOS 3.9 with Proton 11. Under Proton the loading-screen overlay only appears while the game is frozen,
+and F12 saves the left eye and the floating screen to `BepInEx\nsltvr_snapshots` (SteamVR's own screenshot
+crashes the game under Proton).
 
 ### With UniGetUI or Scoop
 
@@ -127,6 +133,7 @@ so the mod does what the SteamVR plugin did before Unity had VR built in:
   the frames go to SteamVR (`IVRCompositor.Submit`), followed by `WaitGetPoses`.
 - **Menus and HUD**: the game's UI cameras and screen-space canvases are redirected into one texture, shown on a
   floating panel in VR. During loading freezes it switches to a SteamVR overlay, so loading tips stay visible.
+  The story videos (Bink) are copied from the game's video texture onto the panel, under the subtitles.
 - **Game-specific fixes**:
   - Each eye gets its own copy of the scene for the water and glass shaders, which otherwise refracted the desktop
     view as a ghost.

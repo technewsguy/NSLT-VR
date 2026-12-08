@@ -418,6 +418,7 @@ namespace NSLTVR
         // mirrorOnly: just grab SteamVR's mirror image (what the headset shows); the stereo screenshot stalls the game.
         public void TakeHeadsetScreenshot(string reason, bool full)
         {
+            if (OwnVR.SaveOwnImages(reason)) return;   // Proton: SteamVR's screenshot calls crash there
             try
             {
                 CVRScreenshots shots = OpenVR.Screenshots;
@@ -446,7 +447,7 @@ namespace NSLTVR
         // Ground truth: the left-eye image exactly as SteamVR's compositor received it from the game.
         internal static void SaveMirrorTexture(CVRCompositor comp, string path)
         {
-            if (comp == null) return;
+            if (comp == null || OwnVR.IsWine) return;   // D3D11 mirror texture: crashes under Proton
             IntPtr srv = IntPtr.Zero;
             EVRCompositorError err = comp.GetMirrorTextureD3D11(EVREye.Eye_Left, Texture2D.whiteTexture.GetNativeTexturePtr(), ref srv);
             if (err != EVRCompositorError.None || srv == IntPtr.Zero)

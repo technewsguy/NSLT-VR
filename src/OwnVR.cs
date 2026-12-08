@@ -22,6 +22,8 @@ namespace NSLTVR
         private static IntPtr[] s_tex = new IntPtr[2];
         private static VRTextureBounds_t s_bounds;
         private static int s_submitErrors, s_submits, s_lateEvents;
+        // Render-thread timing of the OpenVR calls (Stopwatch ticks), summed between the 10 s log lines.
+        private static long s_tSubmit, s_tHandoff, s_tPoses, s_tGap, s_tLastPoseEnd; private static int s_tN;
         private static volatile int s_phase;   // 0 idle, 1 submit, 2 handoff, 3 WaitGetPoses (render thread)
         private static EVRCompositorError s_lastErr;
 
@@ -181,6 +183,8 @@ namespace NSLTVR
             {
                 var comp = OpenVR.Compositor;
                 if (comp == null) return;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (s_tLastPoseEnd != 0) s_tGap += t0 - s_tLastPoseEnd;
                 s_phase = 1;
                 for (int i = 0; i < 2; i++)
                 {
@@ -188,11 +192,15 @@ namespace NSLTVR
                     var e = comp.Submit(i == 0 ? EVREye.Eye_Left : EVREye.Eye_Right, ref tex, ref s_bounds, EVRSubmitFlags.Submit_Default);
                     if (e != EVRCompositorError.None) { s_submitErrors++; s_lastErr = e; } else s_submits++;
                 }
+                long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 s_phase = 2;
                 comp.PostPresentHandoff();
+                long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
                 s_phase = 3;
                 comp.WaitGetPoses(s_poseBuf, s_gameBuf);
+                long t3 = System.Diagnostics.Stopwatch.GetTimestamp();
                 s_phase = 0;
+                s_tSubmit += t1 - t0; s_tHandoff += t2 - t1; s_tPoses += t3 - t2; s_tLastPoseEnd = t3; s_tN++;
             }
             catch (Exception) { s_submitErrors++; }
         }
@@ -206,6 +214,7 @@ namespace NSLTVR
             Application.runInBackground = true;
             TryDeferredInit();
             if (!_ok) return;
+            System.Threading.Interlocked.Exchange(ref s_beat, System.Diagnostics.Stopwatch.GetTimestamp());
             float t = Time.realtimeSinceStartup;
             if (t - _initAt < 20f && OpenVR.Overlay != null)
             {
@@ -350,6 +359,13 @@ namespace NSLTVR
                     1f / Mathf.Max(0.0001f, Time.smoothDeltaTime), _frames, s_submits, s_submitErrors, s_lastErr,
                     _game3d != null ? _game3d.name : "none"));
                 _frames = 0;
+                if (s_tN > 0)
+                {
+                    double ms = 1000.0 / System.Diagnostics.Stopwatch.Frequency / s_tN;
+                    Plugin.Log.LogInfo(string.Format("OWNVR timing ms/frame (render thread, {0} frames): submit={1:0.00} handoff={2:0.00} waitGetPoses={3:0.00} poses->submit={4:0.00}",
+                        s_tN, s_tSubmit * ms, s_tHandoff * ms, s_tPoses * ms, s_tGap * ms));
+                    s_tSubmit = s_tHandoff = s_tPoses = s_tGap = 0; s_tN = 0;
+                }
             }
         }
 
@@ -426,6 +442,12 @@ namespace NSLTVR
                 var b = new VRTextureBounds_t { uMin = 0f, uMax = 1f, vMin = 1f, vMax = 0f };   // Unity textures are bottom-up
                 OpenVR.Overlay.SetOverlayTextureBounds(s_overlay, ref b);
                 s_uiTexPtr = _uiTex.GetNativeTexturePtr();
+                if (IsWine)
+                {
+                    Plugin.Log.LogInfo("OWNVR running under Wine/Proton: loading overlay uses SetOverlayRaw, shown only while the game is frozen.");
+                    var th = new System.Threading.Thread(FreezeWatchdog) { IsBackground = true, Name = "NSLTVR freeze watchdog" };
+                    th.Start();
+                }
             }
             catch (Exception ex) { Plugin.Log.LogWarning("OWNVR loading overlay failed: " + ex.Message); s_overlay = 0; }
         }
@@ -440,19 +462,10 @@ namespace NSLTVR
         {
             if (s_overlay == 0) return;
             bool want = LoadingScreenUp();
+            if (IsWine) { UpdateLoadingOverlayWine(want, headPos, headRot); return; }
             if (want && !_overlayShown)
             {
-                // Place it in front of you (seated tracking space, same as our eyes), level, at panel distance.
-                Quaternion yaw = Quaternion.Euler(0f, headRot.eulerAngles.y, 0f);
-                Vector3 p = headPos + yaw * new Vector3(0f, Plugin.UiHeight.Value, Mathf.Max(0.5f, Plugin.UiDistance.Value) * 1.2f);
-                var m = Matrix4x4.TRS(p, yaw, Vector3.one);
-                var hm = new HmdMatrix34_t
-                {
-                    m0 = m.m00, m1 = m.m01, m2 = -m.m02, m3 = m.m03,
-                    m4 = m.m10, m5 = m.m11, m6 = -m.m12, m7 = m.m13,
-                    m8 = -m.m20, m9 = -m.m21, m10 = m.m22, m11 = -m.m23,
-                };
-                OpenVR.Overlay.SetOverlayTransformAbsolute(s_overlay, ETrackingUniverseOrigin.TrackingUniverseSeated, ref hm);
+                PlaceOverlay(headPos, headRot);   // in front of you, level, a bit beyond the panel (seated space)
                 var se = OpenVR.Overlay.ShowOverlay(s_overlay);
                 _overlayShown = true;
                 Plugin.Log.LogInfo("OWNVR loading overlay shown: " + se);
@@ -464,6 +477,130 @@ namespace NSLTVR
                 Plugin.Log.LogInfo("OWNVR loading overlay hidden");
             }
             if (_overlayShown) GL.IssuePluginEvent(s_fnPtr, 3);   // refresh the overlay image (render thread)
+        }
+
+        private static void PlaceOverlay(Vector3 headPos, Quaternion headRot)
+        {
+            Quaternion yaw = Quaternion.Euler(0f, headRot.eulerAngles.y, 0f);
+            SetOverlayPose(headPos + yaw * new Vector3(0f, Plugin.UiHeight.Value, Mathf.Max(0.5f, Plugin.UiDistance.Value) * 1.2f), yaw);
+        }
+
+        // Pose in seated tracking space (the space our eyes and the panel use, under _root).
+        private static void SetOverlayPose(Vector3 p, Quaternion rot)
+        {
+            var m = Matrix4x4.TRS(p, rot, Vector3.one);
+            var hm = new HmdMatrix34_t
+            {
+                m0 = m.m00, m1 = m.m01, m2 = -m.m02, m3 = m.m03,
+                m4 = m.m10, m5 = m.m11, m6 = -m.m12, m7 = m.m13,
+                m8 = -m.m20, m9 = -m.m21, m10 = m.m22, m11 = -m.m23,
+            };
+            OpenVR.Overlay.SetOverlayTransformAbsolute(s_overlay, ETrackingUniverseOrigin.TrackingUniverseSeated, ref hm);
+        }
+
+        // Proton: the overlay can only get CPU copies of the panel (below), a few times a second. Shown for the whole
+        // loading screen that looked like stutter, so the in-world panel (drawn every frame) stays up, and the overlay
+        // is only shown while the game is actually frozen: a watchdog thread notices missing frames and shows it,
+        // and the main thread hides it again once the game has run smoothly for half a second.
+        private static long s_beat;                    // main thread heartbeat (Stopwatch ticks), set every Update
+        private static volatile bool s_rawArmed;       // loading screen up and its picture uploaded
+        private static volatile bool s_rawVisible;     // shown by the watchdog
+        private static volatile int s_freezeShows;
+        private bool _rawPlaced;
+        private float _rawWidth;
+        private float _smoothSince;
+
+        private static void FreezeWatchdog()
+        {
+            long limit = System.Diagnostics.Stopwatch.Frequency * 150 / 1000;   // 150 ms without a frame
+            while (!s_quitting)
+            {
+                System.Threading.Thread.Sleep(15);
+                if (!s_rawArmed || s_rawVisible) continue;
+                if (System.Diagnostics.Stopwatch.GetTimestamp() - System.Threading.Interlocked.Read(ref s_beat) < limit) continue;
+                try { OpenVR.Overlay.ShowOverlay(s_overlay); s_rawVisible = true; s_freezeShows++; } catch (Exception) { }
+            }
+        }
+
+        private void UpdateLoadingOverlayWine(bool want, Vector3 headPos, Quaternion headRot)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (!want)
+            {
+                s_rawArmed = false;
+                if (_rawPlaced) { _rawPlaced = false; Plugin.Log.LogInfo("OWNVR loading screen gone (overlay covered " + s_freezeShows + " freeze(s))"); s_freezeShows = 0; }
+                if (s_rawVisible) { OpenVR.Overlay.HideOverlay(s_overlay); s_rawVisible = false; }
+                _nextRawAt = 0f;
+                return;
+            }
+            if (!_rawPlaced)
+            {
+                _rawPlaced = true;
+                Plugin.Log.LogInfo("OWNVR loading screen up (overlay ready for freezes)");
+            }
+            // Exactly over the in-world panel: during a freeze SteamVR keeps showing the last frame, panel included,
+            // and the overlay must cover it rather than float beside it.
+            if (_panel != null && !s_rawVisible)
+            {
+                SetOverlayPose(_panel.transform.localPosition, _panel.transform.localRotation);
+                float w = _panel.transform.localScale.x;
+                if (Mathf.Abs(w - _rawWidth) > 0.001f) { _rawWidth = w; OpenVR.Overlay.SetOverlayWidthInMeters(s_overlay, w); }
+            }
+            if (RefreshOverlayRaw(0.5f)) s_rawArmed = true;
+            if (Time.unscaledDeltaTime > 0.1f) _smoothSince = now;   // just came out of a freeze
+            if (s_rawVisible && now - _smoothSince > 0.5f)
+            {
+                OpenVR.Overlay.HideOverlay(s_overlay);
+                s_rawVisible = false;
+            }
+        }
+
+        // ---- Linux (Proton). Proton's vrclient turns a D3D11 overlay texture into a Vulkan image through DXVK,
+        // using the game's own D3D11 device. During a scene load Unity is busy on that device from its loading
+        // threads, and SetOverlayTexture crashed in vrclient_x64 there. Under Wine the overlay gets a CPU copy of
+        // the panel via SetOverlayRaw instead (main thread, a few times a second, only while a loading screen shows).
+        internal static readonly bool IsWine = DetectWine();
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi)] private static extern IntPtr GetModuleHandle(string name);
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi)] private static extern IntPtr GetProcAddress(IntPtr module, string proc);
+
+        private static bool DetectWine()
+        {
+            try { IntPtr nt = GetModuleHandle("ntdll.dll"); return nt != IntPtr.Zero && GetProcAddress(nt, "wine_get_version") != IntPtr.Zero; }
+            catch (Exception) { return false; }
+        }
+
+        private Texture2D _rawTex;
+        private float _nextRawAt;
+        private bool _rawErrLogged;
+
+        // Returns true when a picture was uploaded.
+        private bool RefreshOverlayRaw(float interval)
+        {
+            if (Time.realtimeSinceStartup < _nextRawAt || _uiTex == null) return false;
+            _nextRawAt = Time.realtimeSinceStartup + interval;
+            try
+            {
+                if (_rawTex == null) _rawTex = new Texture2D(UiW, UiH, TextureFormat.RGBA32, false);
+                var prev = RenderTexture.active;
+                RenderTexture.active = _uiTex;
+                _rawTex.ReadPixels(new Rect(0, 0, UiW, UiH), 0, 0, false);
+                RenderTexture.active = prev;
+                byte[] data = _rawTex.GetRawTextureData();
+                var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+                try
+                {
+                    var e = OpenVR.Overlay.SetOverlayRaw(s_overlay, pin.AddrOfPinnedObject(), (uint)UiW, (uint)UiH, 4);
+                    if (e != EVROverlayError.None && !_rawErrLogged) { _rawErrLogged = true; Plugin.Log.LogWarning("OWNVR loading overlay (raw): " + e); }
+                    return e == EVROverlayError.None;
+                }
+                finally { pin.Free(); }
+            }
+            catch (Exception ex)
+            {
+                if (!_rawErrLogged) { _rawErrLogged = true; Plugin.Log.LogWarning("OWNVR loading overlay (raw) failed: " + ex.Message); }
+                return false;
+            }
         }
 
         // Put the desktop camera's scene copies back (our eyes replaced the globals while they rendered).
@@ -628,6 +765,7 @@ namespace NSLTVR
             _uiTex.Create();
             _uiClear = UiCamera("NSLTVR_UIClearCam", -100f, CameraClearFlags.SolidColor, 0);
             _uiClear.backgroundColor = new Color(0f, 0f, 0f, 0f);
+            _uiClear.gameObject.AddComponent<OwnVideoLayer>().Owner = this;   // cutscene video under the menus
             // Screen-space canvases are re-pointed at this camera. Parked far below the world so it sees nothing else.
             _uiCanvasCam = UiCamera("NSLTVR_UICanvasCam", -98f, CameraClearFlags.Depth, ~0);
             _uiCanvasCam.nearClipPlane = 0.05f;
@@ -649,6 +787,63 @@ namespace NSLTVR
             r.sharedMaterial = mat;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             r.receiveShadows = false;
+        }
+
+        // ---- Cutscenes (intro, finale, credits, logos). The game decodes its Bink videos into BinkUnity._movieTexture
+        // and copies that onto the desktop screen at the end of the frame, which the headset never sees. While one
+        // plays, it becomes the panel's bottom layer (the panel is cleared, then this, then the game's UI cameras, so
+        // subtitles still draw on top). The game frees the texture when the video stops.
+        private static System.Reflection.FieldInfo s_movieField;
+        private static bool s_movieFieldTried;
+        private bool _videoUp;
+        private Material _alphaOne;
+        private int _videoShots;
+
+        private static RenderTexture MovieTexture()
+        {
+            if (!s_movieFieldTried)
+            {
+                s_movieFieldTried = true;
+                s_movieField = typeof(Playful.Unity.Bink.BinkUnity).GetField("_movieTexture",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                if (s_movieField == null) Plugin.Log.LogWarning("OWNVR: BinkUnity._movieTexture not found; cutscenes won't show in VR.");
+            }
+            if (s_movieField == null) return null;
+            var rt = s_movieField.GetValue(null) as RenderTexture;
+            return rt != null && rt.IsCreated() ? rt : null;
+        }
+
+        // Called from the panel's clear camera after it cleared the panel (render of _uiTex, main thread).
+        internal void DrawVideoLayer()
+        {
+            RenderTexture mv = null;
+            try { mv = MovieTexture(); } catch (Exception) { }
+            bool up = mv != null;
+            if (up != _videoUp)
+            {
+                _videoUp = up;
+                Plugin.Log.LogInfo(up ? "OWNVR cutscene video on the panel (" + mv.width + "x" + mv.height + ")" : "OWNVR cutscene video ended");
+                if (up && Plugin.RecordUi.Value && _videoShots < 6) StartCoroutine(VideoShotSoon(_videoShots++));
+            }
+            if (!up) return;
+            var prev = RenderTexture.active;
+            Graphics.Blit(mv, _uiTex);
+            // The video's alpha isn't meant to be seen (the desktop has nothing behind it); the panel blends by alpha.
+            if (_alphaOne == null)
+            {
+                _alphaOne = new Material(Shader.Find("UI/Default"));
+                _alphaOne.SetInt("_ColorMask", (int)UnityEngine.Rendering.ColorWriteMask.Alpha);
+            }
+            Graphics.Blit(Texture2D.whiteTexture, _uiTex, _alphaOne);
+            RenderTexture.active = prev;
+        }
+
+        private System.Collections.IEnumerator VideoShotSoon(int n)
+        {
+            yield return new WaitForSecondsRealtime(3f);
+            if (!_videoUp) yield break;
+            VRController.SaveRT(_uiTex, System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "nsltvr_snapshots\\video_panel_" + n + ".png"), true);
+            Plugin.Log.LogInfo("OWNVR saved video_panel_" + n + ".png");
         }
 
         private Camera UiCamera(string name, float depth, CameraClearFlags clear, int mask)
@@ -705,7 +900,7 @@ namespace NSLTVR
                 Plugin.Log.LogInfo(string.Format("UIREC canvas '{0}' mode={1} cam={2} layer={3}", PathOf(cv.transform), cv.renderMode,
                     cv.worldCamera != null ? cv.worldCamera.name : "-", LayerMask.LayerToName(cv.gameObject.layer)));
             }
-            if (changed && Time.realtimeSinceStartup >= _nextUiShot && _uiShots < 40)
+            if (changed && Time.realtimeSinceStartup >= _nextUiShot && _uiShots < 150)
             {
                 _nextUiShot = Time.realtimeSinceStartup + 1.5f;
                 StartCoroutine(UiShotsSoon(_uiShots++));
@@ -784,11 +979,15 @@ namespace NSLTVR
                     continue;
                 }
                 Camera wc = cv.worldCamera;
-                if (wc == _uiCanvasCam || (wc != null && _uiCams.Contains(wc))) continue;
+                if (wc != null && (wc.name.StartsWith("NSLTVR_") || _uiCams.Contains(wc))) continue;
                 if (wc != null && wc.targetTexture != null && wc.targetTexture != _uiTex) continue;
-                cv.worldCamera = _uiCanvasCam;
+                // Keep the game's drawing order: a canvas drawn by a game camera goes onto a canvas camera at that
+                // camera's squeezed depth, not on top of everything (the title card covered the New Game
+                // confirmation dialog, whose camera has depth 15). A canvas with no camera draws like an overlay.
+                float orig = wc != null ? wc.depth : float.NaN;
+                cv.worldCamera = wc == null ? _uiCanvasCam : CanvasCameraFor(wc);
                 cv.planeDistance = Mathf.Clamp(cv.planeDistance, 0.1f, 40f);
-                Note(cv, "canvas '" + cv.name + "' (camera) -> panel");
+                Note(cv, "canvas '" + cv.name + "' (camera '" + (wc != null ? wc.name : "none") + "' depth " + orig + ") -> panel");
             }
         }
 
@@ -797,6 +996,30 @@ namespace NSLTVR
         // squeezed between our UI clear camera (-100) and our canvas camera (-98); giving them all one depth let the
         // pause book draw over the confirmation dialog.
         private readonly Dictionary<int, float> _uiOrigDepth = new Dictionary<int, float>();
+        private readonly Dictionary<string, Camera> _canvasCams = new Dictionary<string, Camera>();
+
+        // Squeezed depth of a game camera (see KeepUiCamerasOnPanel); its canvas camera draws just after it.
+        private static float SqueezedDepth(float orig) { return -99f + Mathf.Clamp(orig, -40f, 40f) * 0.02f; }
+
+        // Same draw order as the game's camera, and the same kind of view (orthographic or its field of view): parts of
+        // a canvas that sit in front of its plane, like the 3D subtitle text in cutscenes, land where the game put them.
+        private Camera CanvasCameraFor(Camera orig)
+        {
+            string key = Mathf.RoundToInt(orig.depth * 10f) + (orig.orthographic ? "_ortho" : "_fov" + Mathf.RoundToInt(orig.fieldOfView * 10f));
+            Camera c;
+            if (_canvasCams.TryGetValue(key, out c) && c != null) return c;
+            c = UiCamera("NSLTVR_UICanvasCam_" + key, SqueezedDepth(orig.depth) + 0.005f, CameraClearFlags.Depth, ~0);
+            // Each canvas camera gets its own spot: 3D parts of a canvas (the title screen's book, cutscene subtitle text)
+            // are ordinary objects that every camera nearby would draw again, in its own projection.
+            c.transform.position = new Vector3(1000f * (_canvasCams.Count + 1), -5000f, 0f);
+            c.nearClipPlane = _uiCanvasCam.nearClipPlane;
+            c.farClipPlane = _uiCanvasCam.farClipPlane;
+            c.orthographic = orig.orthographic;
+            c.fieldOfView = orig.fieldOfView;
+            _canvasCams[key] = c;
+            Plugin.Log.LogInfo("OWNVR canvas camera " + c.name + " (like '" + orig.name + "': " + (orig.orthographic ? "orthographic" : "fov " + orig.fieldOfView) + ")");
+            return c;
+        }
 
         private void KeepUiCamerasOnPanel()
         {
@@ -808,7 +1031,7 @@ namespace NSLTVR
                 if (!_uiOrigDepth.TryGetValue(c.GetInstanceID(), out orig)) { orig = c.depth; _uiOrigDepth[c.GetInstanceID()] = orig; }
                 if (c.targetTexture != _uiTex) c.targetTexture = _uiTex;
                 if (c.clearFlags != CameraClearFlags.Depth && c.clearFlags != CameraClearFlags.Nothing) c.clearFlags = CameraClearFlags.Depth;
-                float d = -99f + Mathf.Clamp(orig, -40f, 40f) * 0.02f;   // -99.8 .. -98.2, order preserved
+                float d = SqueezedDepth(orig);   // -99.8 .. -98.2, order preserved
                 if (c.depth != d) c.depth = d;
                 Note(c, "UI camera '" + c.name + "' (depth " + orig + ") -> panel");
             }
@@ -830,8 +1053,8 @@ namespace NSLTVR
             _panelYaw = Mathf.LerpAngle(_panelYaw, _panelTargetYaw, 1f - Mathf.Exp(-4f * dt));
             _panelAnchor = Vector3.Lerp(_panelAnchor, headPos, 1f - Mathf.Exp(-2f * dt));
             float w = Mathf.Max(0.1f, Plugin.UiWidth.Value);
-            if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "TitleScreen")
-                w *= Mathf.Clamp(Plugin.TitleScreenScale.Value, 0.5f, 4f);   // the title menu has no 3D world around it
+            if (_videoUp || UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "TitleScreen")
+                w *= Mathf.Clamp(Plugin.TitleScreenScale.Value, 0.5f, 4f);   // the title menu and cutscenes have no 3D world around them
             Quaternion yaw = Quaternion.Euler(0f, _panelYaw, 0f);
             _panel.transform.localPosition = _panelAnchor + yaw * new Vector3(0f, Plugin.UiHeight.Value, Mathf.Max(0.2f, Plugin.UiDistance.Value));
             _panel.transform.localRotation = yaw;
@@ -869,8 +1092,28 @@ namespace NSLTVR
             rot = Quaternion.LookRotation(m.GetColumn(2), m.GetColumn(1));
         }
 
+        // Under Proton, SteamVR's screenshot and mirror-texture calls go through DXVK interop and crashed the game (F12
+        // during the intro). There the screenshot is the left eye as we submit it, plus the panel: Unity only.
+        internal static bool SaveOwnImages(string reason)
+        {
+            var me = s_instance;
+            if (!IsWine || me == null || !me._ok || me._rt[0] == null) return false;
+            try
+            {
+                string dir = System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "nsltvr_snapshots");
+                System.IO.Directory.CreateDirectory(dir);
+                string b = System.IO.Path.Combine(dir, "headset_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+                VRController.SaveRT(me._rt[0], b + "_lefteye.png", true);
+                if (me._uiTex != null) VRController.SaveRT(me._uiTex, b + "_panel.png", false);
+                Plugin.Log.LogInfo("OWNVR screenshot (" + reason + "): " + b + "_lefteye.png");
+            }
+            catch (Exception ex) { Plugin.Log.LogError("OWNVR screenshot failed: " + ex.Message); }
+            return true;
+        }
+
         private void Shot(string reason)
         {
+            if (SaveOwnImages(reason)) return;
             try
             {
                 string dir = System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "nsltvr_snapshots");
@@ -940,8 +1183,10 @@ namespace NSLTVR
             try
             {
                 int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
-                var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe",
-                    "/c ping -n 7 127.0.0.1 >nul & taskkill /F /FI \"PID eq " + pid + "\" /FI \"IMAGENAME eq nslt.exe\"");
+                // Wine's taskkill has no /FI filters (it rejects the whole command), only /PID or /IM.
+                string kill = IsWine ? "taskkill /F /PID " + pid
+                                     : "taskkill /F /FI \"PID eq " + pid + "\" /FI \"IMAGENAME eq nslt.exe\"";
+                var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c ping -n 7 127.0.0.1 >nul & " + kill);
                 psi.CreateNoWindow = true;
                 psi.UseShellExecute = false;
                 psi.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
@@ -952,5 +1197,12 @@ namespace NSLTVR
         }
 
         private void OnApplicationQuit() { BeginQuit("OnApplicationQuit"); }
+    }
+
+    // On the panel's clear camera: puts a playing cutscene video under the menus (see OwnVR.DrawVideoLayer).
+    internal class OwnVideoLayer : MonoBehaviour
+    {
+        internal OwnVR Owner;
+        private void OnPostRender() { if (Owner != null) Owner.DrawVideoLayer(); }
     }
 }

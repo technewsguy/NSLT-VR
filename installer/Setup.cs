@@ -204,6 +204,14 @@ static partial class NsltVrSetup
 
         RemoveOldVersionLeftovers(gameDir, false);
 
+        // The game ships its own openvr_api.dll (1.13.10). Keep it so the uninstaller can put it back.
+        string ovr = Path.Combine(gameDir, @"nslt_Data\Plugins\openvr_api.dll");
+        if (File.Exists(ovr) && !File.Exists(ovr + ".nsltvr-backup") && !SameAsPayload(ovr, "payload/nslt_Data/Plugins/openvr_api.dll"))
+        {
+            File.Copy(ovr, ovr + ".nsltvr-backup");
+            Log("Backed up the game's openvr_api.dll.");
+        }
+
         var asm = Assembly.GetExecutingAssembly();
         int n = 0;
         foreach (var res in asm.GetManifestResourceNames())
@@ -322,7 +330,14 @@ static partial class NsltVrSetup
             File.Delete(ggm + ".nsltvr-backup");
             Log("Restored globalgamemanagers.");
         }
-        TryDeleteFile(Path.Combine(gameDir, @"nslt_Data\Plugins\openvr_api.dll"));
+        string ovr = Path.Combine(gameDir, @"nslt_Data\Plugins\openvr_api.dll");
+        if (File.Exists(ovr + ".nsltvr-backup"))
+        {
+            File.Copy(ovr + ".nsltvr-backup", ovr, true);
+            File.Delete(ovr + ".nsltvr-backup");
+            Log("Restored the game's openvr_api.dll.");
+        }
+        else TryDeleteFile(ovr);
         TryDeleteDir(Path.Combine(gameDir, PluginRel));
 
         string bep = Path.Combine(gameDir, "BepInEx");
@@ -378,6 +393,21 @@ static partial class NsltVrSetup
     // Up to v1.0.2 VR was a separate "New Super Lucky's Tale VR" entry: desktop/Start menu shortcuts and a launcher
     // folder, an entry in SteamVR's library, and optionally a non-Steam game in Steam. Now Steam's normal entry plays
     // in VR, so all of that goes. (The optional non-Steam game entry is left alone.)
+    static bool SameAsPayload(string file, string resource)
+    {
+        try
+        {
+            using (var a = File.OpenRead(file))
+            using (var b = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource))
+            {
+                if (b == null || a.Length != b.Length) return false;
+                var sha = System.Security.Cryptography.SHA256.Create();
+                return Convert.ToBase64String(sha.ComputeHash(a)) == Convert.ToBase64String(sha.ComputeHash(b));
+            }
+        }
+        catch { return false; }
+    }
+
     static void RemoveOldVersionLeftovers(string gameDir, bool uninstalling)
     {
         TryDeleteDir(Path.Combine(gameDir, "NSLTVR-launcher"));
