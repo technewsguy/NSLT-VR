@@ -93,7 +93,7 @@ namespace NSLTVR
             DesktopView = Config.Bind("General", "DesktopView", DesktopViewMode.Mirror,
                 "Mirror = monitor shows the headset view (fastest). Spectator = monitor shows the normal flat game camera + HUD (costs an extra scene render).");
 
-            WorldScale = Config.Bind("Camera", "WorldScale", 15.0f, "Multiplier for virtual IPD and HMD positional movement. Higher values shrink the world into a miniature diorama with stronger 3D depth.");
+            WorldScale = Config.Bind("Camera", "WorldScale", 12.0f, "Multiplier for virtual IPD and HMD positional movement. Higher values shrink the world into a miniature diorama with stronger 3D depth.");
             CameraForwardOffset = Config.Bind("Camera", "CameraForwardOffset", 0.0f, "Distance in meters to push the VR camera rig closer to Lucky along the game camera's forward vector.");
             OffsetBack = Config.Bind("Camera", "OffsetBack", 0.0f, "Extra distance (game units) to pull the VR viewpoint back from the game camera.");
             OffsetUp = Config.Bind("Camera", "OffsetUp", 0.0f, "Extra height (game units) to raise the VR viewpoint above the game camera.");
