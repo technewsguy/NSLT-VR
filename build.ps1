@@ -17,6 +17,7 @@ $refs = @(
     "$managed\mscorlib.dll", "$managed\System.dll", "$managed\System.Core.dll",
     "$managed\UnityEngine.dll", "$managed\UnityEngine.CoreModule.dll", "$managed\UnityEngine.VRModule.dll",
     "$managed\UnityEngine.UIModule.dll", "$managed\UnityEngine.IMGUIModule.dll", "$managed\UnityEngine.InputModule.dll", "$managed\UnityEngine.ImageConversionModule.dll", "$managed\UnityEngine.TextRenderingModule.dll", "$managed\UnityEngine.ScreenCaptureModule.dll", "$managed\UnityEngine.UI.dll",
+    "$managed\UnityEngine.DirectorModule.dll",
     "$managed\Assembly-CSharp.dll",
     "$BepInExCore\BepInEx.dll", "$BepInExCore\0Harmony.dll"
 )

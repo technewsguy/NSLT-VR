@@ -50,7 +50,7 @@ namespace NSLTVR
         // clicks are real clicks (the legacy mode fakes a click whenever a stick is pushed far).
         private static bool s_actions;
         private static ulong s_set;
-        private static readonly ulong[] s_stick = new ulong[2], s_click = new ulong[2], s_trig = new ulong[2], s_a = new ulong[2], s_b = new ulong[2], s_hap = new ulong[2];
+        private static readonly ulong[] s_stick = new ulong[2], s_click = new ulong[2], s_trig = new ulong[2], s_grip = new ulong[2], s_a = new ulong[2], s_b = new ulong[2], s_hap = new ulong[2];
         private static VRActiveActionSet_t[] s_active;
         private static readonly uint DigitalSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(InputDigitalActionData_t));
         private static readonly uint AnalogSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(InputAnalogActionData_t));
@@ -71,6 +71,7 @@ namespace NSLTVR
                     input.GetActionHandle("/actions/nslt/in/stick_" + side[i], ref s_stick[i]);
                     input.GetActionHandle("/actions/nslt/in/stickclick_" + side[i], ref s_click[i]);
                     input.GetActionHandle("/actions/nslt/in/trigger_" + side[i], ref s_trig[i]);
+                    input.GetActionHandle("/actions/nslt/in/grip_" + side[i], ref s_grip[i]);
                     input.GetActionHandle("/actions/nslt/in/a_" + side[i], ref s_a[i]);
                     input.GetActionHandle("/actions/nslt/in/b_" + side[i], ref s_b[i]);
                     input.GetActionHandle("/actions/nslt/out/haptic_" + side[i], ref s_hap[i]);
@@ -120,11 +121,11 @@ namespace NSLTVR
             var tr = Analog(s_trig[i]);
             h.Trigger = tr.bActive ? Mathf.Clamp01(tr.x) : 0f;
             h.TriggerClick = h.Trigger > 0.8f;
-            bool a = Digital(s_a[i]), b = Digital(s_b[i]), c = Digital(s_click[i]);
-            if (Plugin.LogControllerButtons.Value && (a != h.A || b != h.B || c != h.StickClick))
-                Plugin.Log.LogInfo(string.Format("[{0}] A={1} B={2} stickClick={3} stick=({4:0.00},{5:0.00}) trigger={6:0.00}", tag, a, b, c, h.Stick.x, h.Stick.y, h.Trigger));
+            bool a = Digital(s_a[i]), b = Digital(s_b[i]), c = Digital(s_click[i]), g = Digital(s_grip[i]);
+            if (Plugin.LogControllerButtons.Value && (a != h.A || b != h.B || c != h.StickClick || g != h.Grip))
+                Plugin.Log.LogInfo(string.Format("[{0}] A={1} B={2} stickClick={3} grip={4} stick=({5:0.00},{6:0.00}) trigger={7:0.00}", tag, a, b, c, g, h.Stick.x, h.Stick.y, h.Trigger));
             h.A = a; h.B = b; h.StickClick = c;
-            h.Grip = false;
+            h.Grip = g;
         }
 
         public static void Poll()
@@ -318,19 +319,67 @@ namespace NSLTVR
             AddControl(InputControlType.Back, "Back");
         }
 
-        public override void Update(ulong tick, float dt)
+		public override void Update(ulong tick, float dt)
         {
             VRControllers.Poll();
             VRControllers.Hand l = VRControllers.Left;
             VRControllers.Hand r = VRControllers.Right;
 
-            Stick(InputControlType.LeftStickLeft, InputControlType.LeftStickRight, InputControlType.LeftStickUp, InputControlType.LeftStickDown, l.Stick, tick, dt);
-            Stick(InputControlType.RightStickLeft, InputControlType.RightStickRight, InputControlType.RightStickUp, InputControlType.RightStickDown, r.Stick, tick, dt);
+            // 1. Left-stick movement: rotate to match VR camera angle during gameplay,
+            //    but keep unrotated when paused (Time.timeScale == 0) so menu navigation stays aligned.
+            Vector2 moveStick = l.Stick;
+            if (Time.timeScale > 0.001f && Plugin.YawMode.Value != YawFollowMode.Smooth && moveStick.sqrMagnitude > 0.0001f)
+            {
+                float yawOffsetDeg = Mathf.DeltaAngle(OwnVR.CurrentGameYaw, OwnVR.CurrentRigYaw);
+                float rad = -yawOffsetDeg * Mathf.Deg2Rad;
+                float cos = Mathf.Cos(rad);
+                float sin = Mathf.Sin(rad);
+                moveStick = new Vector2(
+                    moveStick.x * cos - moveStick.y * sin,
+                    moveStick.x * sin + moveStick.y * cos
+                );
+            }
+            Stick(InputControlType.LeftStickLeft, InputControlType.LeftStickRight, InputControlType.LeftStickUp, InputControlType.LeftStickDown, moveStick, tick, dt);
 
-            // Layout (user-tuned): right trigger = gamepad left trigger, left trigger / left A = X, left B = Y,
-            // right stick click = Start (pause), left stick click = recenter game camera.
+            // 2. Right-stick handling:
+            //    - Plain Right Stick Y adjusts OwnVR.CurrentPitchAngle directly (no game auto-recenter/shaking).
+            //    - Always mute vertical right-stick output to the game so FramingCamera never fights our pitch angle.
+            Vector2 rightStickForGame = r.Stick;
+            float rawY = rightStickForGame.y;
+            if (OwnVR.IsGameCameraYInverted()) rawY = -rawY;
+            if (Mathf.Abs(rawY) > 0.08f)
+            {
+                // Inverted vertical orbit pitch (deg/sec)
+                float pitchDelta = rawY * Time.unscaledDeltaTime * 75f;
+                OwnVR.CurrentPitchAngle = Mathf.Clamp(OwnVR.CurrentPitchAngle + pitchDelta, -15f, 75f);
+            }
+            rightStickForGame.y = 0f;
+
+            // 3. Grip-based zoom: Right Grip = zoom IN, Left Grip = zoom OUT
+            float zoomDelta = 0f;
+            if (r.Grip) zoomDelta -= Time.unscaledDeltaTime * Plugin.ZoomSpeed.Value;  // Right grip = zoom in
+            if (l.Grip) zoomDelta += Time.unscaledDeltaTime * Plugin.ZoomSpeed.Value;  // Left grip = zoom out
+            if (Mathf.Abs(zoomDelta) > 0.001f)
+            {
+                OwnVR.CurrentZoomDistance = Mathf.Clamp(
+                    OwnVR.CurrentZoomDistance + zoomDelta,
+                    Plugin.ZoomMinDistance.Value,
+                    Plugin.ZoomMaxDistance.Value);
+            }
+
+            if (Plugin.YawMode.Value == YawFollowMode.Smooth)
+            {
+                rightStickForGame.x = -rightStickForGame.x;
+            }
+            else
+            {
+                rightStickForGame.x = 0f;
+            }
+            Stick(InputControlType.RightStickLeft, InputControlType.RightStickRight, InputControlType.RightStickUp, InputControlType.RightStickDown, rightStickForGame, tick, dt);
+
+            // Layout: right trigger = gamepad left trigger, left trigger / left A = X, left B = Y,
+            // right stick click = Start (pause), single L3 click disabled, both stick clicks = recenter VR view.
             UpdateWithValue(InputControlType.LeftTrigger, r.Trigger, tick, dt);
-            UpdateWithValue(InputControlType.RightTrigger, (l.Grip || r.Grip) ? 1f : 0f, tick, dt);
 
             UpdateWithState(InputControlType.Action1, r.A, tick, dt);
             UpdateWithState(InputControlType.Action2, r.B, tick, dt);
@@ -338,12 +387,13 @@ namespace NSLTVR
             UpdateWithState(InputControlType.Action4, l.B, tick, dt);
             UpdateWithState(InputControlType.Start, r.StickClick && !l.StickClick, tick, dt);
             UpdateWithState(InputControlType.Back, false, tick, dt);
-            UpdateWithState(InputControlType.RightStickButton, l.StickClick && !r.StickClick, tick, dt);
+            UpdateWithState(InputControlType.RightStickButton, false, tick, dt);
 
-            UpdateWithState(InputControlType.DPadUp, false, tick, dt);
-            UpdateWithState(InputControlType.DPadDown, false, tick, dt);
-            UpdateWithState(InputControlType.DPadLeft, false, tick, dt);
-            UpdateWithState(InputControlType.DPadRight, false, tick, dt);
+            // Mirror left stick to D-Pad so in-game menus respond reliably to left-stick navigation
+            UpdateWithState(InputControlType.DPadUp, l.Stick.y > 0.5f, tick, dt);
+            UpdateWithState(InputControlType.DPadDown, l.Stick.y < -0.5f, tick, dt);
+            UpdateWithState(InputControlType.DPadLeft, l.Stick.x < -0.5f, tick, dt);
+            UpdateWithState(InputControlType.DPadRight, l.Stick.x > 0.5f, tick, dt);
             UpdateWithState(InputControlType.LeftBumper, false, tick, dt);
             UpdateWithState(InputControlType.RightBumper, false, tick, dt);
             UpdateWithState(InputControlType.LeftStickButton, false, tick, dt);
@@ -505,11 +555,11 @@ namespace NSLTVR
                 }
             }
 
-            // Recenter: click both thumbsticks together.
+            // Recenter: click left thumbstick (L3).
             VRControllers.Poll();
-            bool both = VRControllers.Left.StickClick && VRControllers.Right.StickClick;
-            if (both && !_bothClicksWereDown) recenter();
-            _bothClicksWereDown = both;
+            bool l3Click = VRControllers.Left.StickClick;
+            if (l3Click && !_bothClicksWereDown) recenter();
+            _bothClicksWereDown = l3Click;
         }
 
         private GameObject _leftGo, _rightGo;

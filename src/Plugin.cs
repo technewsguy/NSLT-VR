@@ -15,6 +15,7 @@ namespace NSLTVR
     public enum YawFollowMode { Smooth, Snap, Fixed }
     public enum DesktopViewMode { Mirror, Spectator }
     public enum ControlsGuideMode { TitleScreenAndPause, TitleScreen, Always, Never }
+    public enum TransitionOverlayMode { None, Transparent, Opaque }
 
     [BepInPlugin(Guid, "NSLT-VR", Version)]
     public class Plugin : BaseUnityPlugin
@@ -32,13 +33,21 @@ namespace NSLTVR
         internal static ConfigEntry<DesktopViewMode> DesktopView;
         // Camera
         internal static ConfigEntry<float> WorldScale;
+        internal static ConfigEntry<float> CameraForwardOffset;
         internal static ConfigEntry<float> OffsetBack;
         internal static ConfigEntry<float> OffsetUp;
         internal static ConfigEntry<bool> KeepGamePitch;
         internal static ConfigEntry<YawFollowMode> YawMode;
         internal static ConfigEntry<float> SnapAngle;
+        internal static ConfigEntry<int> EyeMSAA;
+        internal static ConfigEntry<string> EyeAntiAliasing;
         internal static ConfigEntry<float> YawSharpness;
         internal static ConfigEntry<float> PositionSharpness;
+        // Zoom
+        internal static ConfigEntry<float> ZoomSpeed;
+        internal static ConfigEntry<float> ZoomMinDistance;
+        internal static ConfigEntry<float> ZoomMaxDistance;
+		internal static ConfigEntry<float> ZoomDefaultDistance;
         // UI
         internal static ConfigEntry<float> UiDistance;
         internal static ConfigEntry<float> UiWidth;
@@ -57,6 +66,7 @@ namespace NSLTVR
         internal static ConfigEntry<float> TitleScreenScale;
         internal static ConfigEntry<float> HubNameSeconds;
         internal static ConfigEntry<bool> RecordUi;
+        internal static ConfigEntry<TransitionOverlayMode> TransitionOverlay;
         // Keys
         internal static ConfigEntry<KeyCode> KeyRecenter;
         internal static ConfigEntry<KeyCode> KeyScaleDown;
@@ -87,15 +97,25 @@ namespace NSLTVR
             DesktopView = Config.Bind("General", "DesktopView", DesktopViewMode.Mirror,
                 "Mirror = monitor shows the headset view (fastest). Spectator = monitor shows the normal flat game camera + HUD (costs an extra scene render).");
 
-            WorldScale = Config.Bind("Camera", "WorldScale", 1.0f, "Size of you relative to the world. Bigger = the world looks more like a miniature diorama. Hotkeys adjust it live.");
+            WorldScale = Config.Bind("Camera", "WorldScale", 12.0f, "Multiplier for virtual IPD and HMD positional movement. Higher values shrink the world into a miniature diorama with stronger 3D depth.");
+            CameraForwardOffset = Config.Bind("Camera", "CameraForwardOffset", 0.0f, "Distance in meters to push the VR camera rig closer to Lucky along the game camera's forward vector.");
             OffsetBack = Config.Bind("Camera", "OffsetBack", 0.0f, "Extra distance (game units) to pull the VR viewpoint back from the game camera.");
             OffsetUp = Config.Bind("Camera", "OffsetUp", 0.0f, "Extra height (game units) to raise the VR viewpoint above the game camera.");
             KeepGamePitch = Config.Bind("Camera", "KeepGamePitch", false, "Follow the game camera's up/down tilt. Off (recommended) keeps the horizon level; you look down at Lucky yourself.");
-            YawMode = Config.Bind("Camera", "YawMode", YawFollowMode.Smooth,
-                "How the view turns when the game camera orbits. Smooth = follow smoothly. Snap = turn in steps (comfort). Fixed = never turn (use your head / recenter).");
-            SnapAngle = Config.Bind("Camera", "SnapAngle", 30f, "Degrees per step in Snap yaw mode.");
+            YawMode = Config.Bind("Camera", "YawMode", YawFollowMode.Snap,
+                "Smooth = follow smoothly. Snap = manual right-stick snap turns only (no auto-rotation). Fixed = automatic level snap turns only (no manual rotation).");
+            SnapAngle = Config.Bind("Camera", "SnapAngle", 30f, "Degrees per snap step. Applies to both Snap (manual right-stick) and Fixed (automatic) yaw modes.");
+            EyeMSAA = Config.Bind("Camera", "EyeMSAA", 1, new ConfigDescription("MSAA sample count for VR eye textures (1 = Off, 2 = 2x, 4 = 4x, 8 = 8x)", new AcceptableValueList<int>(1, 2, 4, 8)));
+            EyeAntiAliasing = Config.Bind("Camera", "EyeAntiAliasing", "Off", new ConfigDescription("Post-process anti-aliasing mode on VR eye cameras", new AcceptableValueList<string>("Off", "FXAA1PresetA", "FXAA1PresetB", "FXAA2", "FXAA3Console", "NFAA", "SSAA", "DLAA")));
             YawSharpness = Config.Bind("Camera", "YawSharpness", 6f, "How quickly Smooth yaw catches up (higher = snappier, 0 = instant).");
             PositionSharpness = Config.Bind("Camera", "PositionSharpness", 12f, "How quickly the viewpoint catches up to the game camera (higher = tighter, 0 = instant). Smooths out camera shake.");
+
+            ZoomSpeed = Config.Bind("Camera", "ZoomSpeed", 20f, "Speed of zoom when holding L3 and moving right stick up/down.");
+            ZoomMinDistance = Config.Bind("Camera", "ZoomMinDistance", 2f, "Minimum zoom distance (closest to character).");
+            ZoomMaxDistance = Config.Bind("Camera", "ZoomMaxDistance", 30f, "Maximum zoom distance (farthest from character).");
+            // NOTE: ZoomDefaultDistance was moved from "VR" to "Camera" section for config parity with other zoom settings.
+            // Existing config files with [VR] ZoomDefaultDistance will still work; BepInEx will migrate on first load.
+            ZoomDefaultDistance = Config.Bind("Camera", "ZoomDefaultDistance", 10f, "Starting camera distance from Lucky when entering a level.");
 
             UiDistance = Config.Bind("UI", "Distance", 1.4f, "Distance of the floating HUD/menu panel from your head (meters, before world scale).");
             UiWidth = Config.Bind("UI", "Width", 1.6f, "Width of the floating HUD/menu panel (meters, before world scale).");
@@ -105,6 +125,7 @@ namespace NSLTVR
             HubNameSeconds = Config.Bind("UI", "HubNameSeconds", 5f, "How long the hub's name (e.g. Veggie Village) stays in the HUD corner after you arrive, in seconds. -1 = always (game default), 0 = never.");
             RecordUi = Config.Bind("Debug", "RecordUi", false, "Troubleshooting: log each new camera/menu and save pictures of the VR panel and desktop window to BepInEx\\nsltvr_uirec.");
             HeadLockedFade = Config.Bind("UI", "HeadLockedFade", true, "Fade the VR view to black during the game's screen fades / level transitions.");
+            TransitionOverlay = Config.Bind("UI", "TransitionOverlay", TransitionOverlayMode.None, "Transition loading screen overlay mode in VR: None, Transparent, or Opaque.");
 
             KeyRecenter = Config.Bind("Keys", "Recenter", KeyCode.F8, "Recenter the headset. (Gamepad: hold Back/View and press Left Bumper.)");
             KeyScaleDown = Config.Bind("Keys", "WorldScaleDown", KeyCode.F9, "Decrease world scale.");
@@ -128,7 +149,7 @@ namespace NSLTVR
             HapticStrength = Config.Bind("Controllers", "HapticStrength", 1f, "Controller vibration strength (0 = off, 1 = full).");
             LogControllerButtons = Config.Bind("Controllers", "LogButtons", true, "Log raw controller button/axis state whenever a button changes (for troubleshooting mappings).");
 
-            HeadsetScreenshotMinutes = Config.Bind("Debug", "HeadsetScreenshotMinutes", 4f,
+            HeadsetScreenshotMinutes = Config.Bind("Debug", "HeadsetScreenshotMinutes", 0f,
                 "For troubleshooting: save a SteamVR screenshot of the real headset view every 15 s for this many minutes after launch (0 = off). Saved to BepInEx\\nsltvr_snapshots.");
             DirectCamera = Config.Bind("General", "DirectCamera", true, "true = one VR camera inside the rig (like VRGIN/VookaRaylee). false = render each eye to a texture and present it at the head pose.");
             TestPattern = Config.Bind("Debug", "TestPattern", false, "For troubleshooting: the VR eye camera shows solid magenta instead of the game.");

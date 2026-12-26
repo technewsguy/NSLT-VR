@@ -13,6 +13,8 @@
           "inputs": { "pull": { "output": "/actions/nslt/in/trigger_l" } } },
         { "path": "/user/hand/right/input/trigger", "mode": "trigger",
           "inputs": { "pull": { "output": "/actions/nslt/in/trigger_r" } } },
+        { "path": "/user/hand/left/input/grip", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/grip_l" } } },
+        { "path": "/user/hand/right/input/grip", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/grip_r" } } },
         { "path": "/user/hand/left/input/x", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/a_l" } } },
         { "path": "/user/hand/right/input/a", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/a_r" } } },
         { "path": "/user/hand/left/input/y", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/b_l" } } },

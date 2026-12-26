@@ -72,6 +72,7 @@ namespace NSLTVR
             new Label { Part = "button_a",   Offset = new Vector3( 0.075f,  0.035f, 0f), Text = "A  =  Tail swipe (X)" },
             new Label { Part = "thumbstick", Offset = new Vector3(-0.075f,  0.065f, 0f), Text = "Stick  =  Move\nClick  =  Center camera" },
             new Label { Part = "trigger",    Offset = new Vector3(-0.075f, -0.035f, 0f), Text = "Trigger  =  Tail swipe (X)" },
+            new Label { Part = "button_grip", Offset = new Vector3(-0.075f,  0.005f, 0f), Text = "Grip  =  Zoom out" },
         };
         private static readonly Label[] RightLabels =
         {
@@ -79,6 +80,7 @@ namespace NSLTVR
             new Label { Part = "button_a",   Offset = new Vector3(-0.075f,  0.035f, 0f), Text = "A  =  Jump / Select" },
             new Label { Part = "thumbstick", Offset = new Vector3( 0.075f,  0.065f, 0f), Text = "Stick  =  Camera\nClick  =  Pause" },
             new Label { Part = "trigger",    Offset = new Vector3( 0.075f, -0.035f, 0f), Text = "Trigger  =  Burrow" },
+            new Label { Part = "button_grip", Offset = new Vector3( 0.075f,  0.005f, 0f), Text = "Grip  =  Zoom in" },
         };
 
         private Font _font;
@@ -204,8 +206,13 @@ namespace NSLTVR
                 if (!valid) continue;
                 Vector3 p; Quaternion q;
                 OwnVR.ToUnity(poses[idx].mDeviceToAbsoluteTracking, out p, out q);
+                // Scale controller position by WorldScale to match HMD scaling for diorama effect
+                float worldScale = Plugin.WorldScale.Value;
+                p *= worldScale;
                 h.Go.transform.localPosition = p;
                 h.Go.transform.localRotation = q;
+                // Scale the controller model itself so it appears at true 1:1 real-world size in the player's hands
+                h.Go.transform.localScale = Vector3.one * worldScale;
                 var r = h.Go.GetComponent<Renderer>();
                 if (!r.enabled) r.enabled = true;   // the game's LOD system switches renderers off
 

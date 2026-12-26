@@ -46,8 +46,8 @@ namespace NSLTVR
 
         private void OnDestroy()
         {
-            if (_grab != null) _grab.Release();
-            if (_small != null) _small.Release();
+            if (_grab != null) { _grab.Release(); Destroy(_grab); _grab = null; }
+            if (_small != null) { _small.Release(); Destroy(_small); _small = null; }
         }
     }
 }

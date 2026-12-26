@@ -16,7 +16,9 @@
         { "path": "/user/hand/left/input/a", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/a_l" } } },
         { "path": "/user/hand/right/input/a", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/a_r" } } },
         { "path": "/user/hand/left/input/b", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/b_l" } } },
-        { "path": "/user/hand/right/input/b", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/b_r" } } }
+        { "path": "/user/hand/right/input/b", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/b_r" } } },
+        { "path": "/user/hand/left/input/grip", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/grip_l" } } },
+        { "path": "/user/hand/right/input/grip", "mode": "button", "inputs": { "click": { "output": "/actions/nslt/in/grip_r" } } }
       ],
       "haptics": [
         { "output": "/actions/nslt/out/haptic_l", "path": "/user/hand/left/output/haptic" },
